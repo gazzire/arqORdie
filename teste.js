@@ -118,3 +118,18 @@ test("pedaço que chega depois da queda é ignorado", async () => {
   assert.strictEqual(lado.escritor.tamanho, 0);
   assert.ok(a.open);
 });
+
+test("o site abre em inglês e a página estática confere com os textos", () => {
+  global.window = {};
+  global.document = { readyState: "loading", addEventListener() {} };
+  require("./idioma.js");
+  const idioma = global.window.ArqIdioma;
+  delete global.window;
+  delete global.document;
+  assert.strictEqual(idioma.atual, "en");
+  const html = require("node:fs").readFileSync(__dirname + "/index.html", "utf8");
+  assert.match(html, /<html lang="en">/);
+  for (const [, chave, texto] of html.matchAll(/data-i18n="(\w+)"[^>]*>([^<]*)</g)) {
+    assert.strictEqual(texto, idioma.textos.en[chave], chave);
+  }
+});

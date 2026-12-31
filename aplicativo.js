@@ -76,7 +76,7 @@ function formatarTamanho(bytes) {
     valor /= 1024;
     unidade = unidades[i];
   }
-  return valor.toLocaleString("pt-BR", { maximumFractionDigits: valor >= 100 ? 0 : 1 }) + " " + unidade;
+  return valor.toLocaleString(typeof window !== "undefined" && window.ArqIdioma && window.ArqIdioma.atual === "pt" ? "pt-BR" : "en-US", { maximumFractionDigits: valor >= 100 ? 0 : 1 }) + " " + unidade;
 }
 
 function formatarVelocidade(bytesPorSegundo) {
