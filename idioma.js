@@ -1,6 +1,6 @@
 "use strict";
 
-/* Português e inglês. Português é o padrão, a escolha fica guardada no aparelho. */
+/* Inglês e português. Inglês é o padrão, a escolha fica guardada no aparelho. */
 (function () {
   const textos = {
     pt: {
@@ -8,7 +8,7 @@
       descricaoPagina: "Arquivo grande, direto de aparelho para aparelho, sem nuvem no meio. Você escolhe o arquivo, passa o código, e ele atravessa direto para o outro aparelho. Sem cadastro, sem senha.",
       estado: "Teste real entre dois aparelhos ainda pendente",
       titulo: "Arquivo grande, direto de aparelho para aparelho.",
-      chamada: "Sem subir para nuvem, sem picar em partes. Você escolhe o arquivo, passa o código, e ele atravessa direto para o outro aparelho.",
+      chamada: "Sem subir para nuvem, sem picar em partes. Você escolhe o arquivo, passa o código, e ele atravessa direto para o outro aparelho. Sem cadastro, sem senha.",
       enviarTitulo: "Enviar arquivo",
       enviarTexto: "Vídeo pesado, pasta de fotos, o que for",
       receberTitulo: "Receber arquivo",
@@ -116,7 +116,7 @@
       descricaoPagina: "Large files, straight from device to device, with no cloud in between. You pick the file, share the code, and it crosses directly to the other device. No sign-up, no password.",
       estado: "Real two-device test still pending",
       titulo: "Large files, straight from device to device.",
-      chamada: "No cloud upload, no splitting into parts. You pick the file, share the code, and it crosses directly to the other device.",
+      chamada: "No cloud upload, no splitting into parts. You pick the file, share the code, and it crosses directly to the other device. No sign-up, no password.",
       enviarTitulo: "Send a file",
       enviarTexto: "Heavy video, photo folder, whatever it is",
       receberTitulo: "Receive a file",
@@ -221,11 +221,11 @@
     }
   };
 
-  let atual = "pt";
+  let atual = "en";
   try {
     const guardado = localStorage.getItem("arqordie-idioma");
     if (guardado === "en" || guardado === "pt") atual = guardado;
-  } catch { /* armazenamento bloqueado: fica o português */ }
+  } catch { /* armazenamento bloqueado: fica o inglês */ }
 
   function t(chave, valores) {
     let texto = (textos[atual] && textos[atual][chave]) || textos.pt[chave] || chave;
