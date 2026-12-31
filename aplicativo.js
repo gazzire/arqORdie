@@ -315,6 +315,19 @@ async function enviarArquivos(conn, arquivos, opcoes) {
     resolverAceite = resolve;
     rejeitarAceite = reject;
   });
+  let resolverRecibo;
+  let rejeitarRecibo;
+  const promessaRecibo = new Promise((resolve, reject) => {
+    resolverRecibo = resolve;
+    rejeitarRecibo = reject;
+  });
+  promessaAceite.catch(() => {});
+  promessaRecibo.catch(() => {});
+  let erroRemoto = null;
+  function falhar(erro) {
+    rejeitarAceite(erro);
+    rejeitarRecibo(erro);
+  }
   const confirmados = arquivos.map(() => 0);
   let caiu = false;
   let terminou = false;
@@ -350,16 +363,21 @@ async function enviarArquivos(conn, arquivos, opcoes) {
       if (opts.aoEstado) opts.aoEstado("continuando");
     } else if (dados.tipo === "cancelar") {
       controle.cancelado = true;
-      rejeitarAceite(Object.assign(new Error("Quem recebe cancelou a transferência."), { chave: "receptorCancelou" }));
+      falhar(Object.assign(new Error("Quem recebe cancelou a transferência."), { chave: "receptorCancelou" }));
+    } else if (dados.tipo === "recebido") {
+      resolverRecibo();
+    } else if (dados.tipo === "erro") {
+      erroRemoto = Object.assign(new Error("Quem recebe avisou uma falha na conferência."), { chave: "receptorFalhou" });
+      falhar(erroRemoto);
     }
   });
   conn.on("close", () => {
     caiu = true;
-    if (!terminou) rejeitarAceite(Object.assign(new Error("A conexão caiu."), { chave: "conexaoCaiu" }));
+    if (!terminou) falhar(Object.assign(new Error("A conexão caiu."), { chave: "conexaoCaiu" }));
   });
   conn.on("error", () => {
     caiu = true;
-    if (!terminou) rejeitarAceite(Object.assign(new Error("A conexão caiu."), { chave: "conexaoCaiu" }));
+    if (!terminou) falhar(Object.assign(new Error("A conexão caiu."), { chave: "conexaoCaiu" }));
   });
 
   const enviarSeguro = (dados) => {
@@ -400,6 +418,7 @@ async function enviarArquivos(conn, arquivos, opcoes) {
         try { conn.send({ tipo: "cancelar" }); } catch { /* canal já fechado */ }
         throw Object.assign(new Error("Transferência cancelada."), { chave: "transferenciaCancelada" });
       }
+      if (erroRemoto) throw erroRemoto;
       if (caiu || conn.open === false) throw Object.assign(new Error("A conexão caiu."), { chave: "conexaoCaiu" });
       while (bufferDoCanal(conn) > LIMITE_BUFFER && !caiu && !controle.cancelado) {
         await esperar(30);
@@ -411,8 +430,9 @@ async function enviarArquivos(conn, arquivos, opcoes) {
     enviarSeguro({ tipo: "fim-arquivo", indiceArquivo: indice, sha256 });
   }
 
-  terminou = true;
   enviarSeguro({ tipo: "fim-tudo", total });
+  await promessaRecibo;
+  terminou = true;
   if (opts.aoEstado) opts.aoEstado("enviado");
   return { total, confirmados: [...confirmados] };
 }
@@ -428,6 +448,8 @@ function criarRecebedor(conn, opcoes) {
   let fila = Promise.resolve();
   let pedacosDesdeConfirmacao = 0;
   let terminou = false;
+  let falhou = false;
+  let caiu = false;
 
   function totalConfirmado() {
     return confirmados.reduce((soma, n) => soma + n, 0);
@@ -483,10 +505,15 @@ function criarRecebedor(conn, opcoes) {
       }
     } else if (dados.tipo === "fim-tudo") {
       terminou = true;
+      try { conn.send({ tipo: "recebido" }); } catch { /* canal já fechado */ }
       if (opts.aoEstado) opts.aoEstado("recebido");
       if (opts.aoTerminar) opts.aoTerminar({ total, confirmados: [...confirmados] });
     } else if (dados.tipo === "cancelar") {
       if (opts.aoEstado) opts.aoEstado("cancelado-remoto");
+    } else if (dados.tipo === "pausar") {
+      if (opts.aoEstado) opts.aoEstado("pausado-remoto");
+    } else if (dados.tipo === "continuar") {
+      if (opts.aoEstado) opts.aoEstado("continuando");
     }
   }
 
@@ -514,20 +541,26 @@ function criarRecebedor(conn, opcoes) {
   conn.on("data", (dados) => {
     fila = fila
       .then(() => {
+        if (falhou || caiu) return undefined;
         if (dados instanceof ArrayBuffer || ArrayBuffer.isView(dados)) return tratarPedaco(dados);
         return tratarControle(dados);
       })
       .catch((erro) => {
+        falhou = true;
         if (opts.aoErro) opts.aoErro(erro);
         try { conn.send({ tipo: "erro", mensagem: String(erro.message || erro) }); } catch { /* canal já fechado */ }
       });
   });
-  conn.on("close", () => {
-    if (!terminou && opts.aoEstado) opts.aoEstado("queda", { confirmados: [...confirmados] });
-  });
-  conn.on("error", () => {
-    if (!terminou && opts.aoEstado) opts.aoEstado("queda", { confirmados: [...confirmados] });
-  });
+  /* A queda só é tratada depois de gravar o que já tinha chegado. */
+  function aoCair() {
+    fila = fila.then(() => {
+      if (caiu || terminou) return;
+      caiu = true;
+      if (opts.aoEstado) opts.aoEstado("queda", { confirmados: [...confirmados] });
+    });
+  }
+  conn.on("close", aoCair);
+  conn.on("error", aoCair);
 
   return {
     get terminou() { return terminou; },
@@ -565,6 +598,11 @@ if (typeof document !== "undefined") {
 
   function aviso(id, texto, classe) {
     const elemento = $(id);
+    // Mensagem sem valores troca de idioma junto com a tela.
+    const idioma = window.ArqIdioma;
+    const chave = idioma && Object.keys(idioma.textos[idioma.atual]).find((c) => idioma.textos[idioma.atual][c] === texto);
+    if (chave) elemento.setAttribute("data-i18n", chave);
+    else elemento.removeAttribute("data-i18n");
     elemento.textContent = texto;
     elemento.className = "aviso" + (classe ? " " + classe : "");
   }
@@ -683,8 +721,8 @@ if (typeof document !== "undefined") {
       fecharBotoesTransferencia();
       mostrar($("botao-cancelar-envio"), false);
     } catch (erro) {
-      if (estado.controle.cancelado) {
-        aviso("aviso-transferencia", t("envioCancelado"), "erro");
+      if (estado.controle.cancelado || (erro && ["receptorRecusou", "receptorFalhou"].includes(erro.chave))) {
+        aviso("aviso-transferencia", erro && erro.chave ? traduzirErro(erro) : t("envioCancelado"), "erro");
         fecharBotoesTransferencia();
       } else {
         aviso(
@@ -722,7 +760,11 @@ if (typeof document !== "undefined") {
       aviso("aviso-enviar", t("prontoPasseCodigo"));
     });
     peer.on("connection", (conn) => {
-      conn.on("open", () => conduzirEnvio(conn));
+      conn.on("open", () => {
+        // Um aparelho por vez: não derruba a transferência em andamento.
+        if (estado.transferindo && estado.conn && estado.conn.open) conn.close();
+        else conduzirEnvio(conn);
+      });
     });
     peer.on("error", (erro) => {
       if (erro && erro.type === "unavailable-id") {
@@ -740,14 +782,27 @@ if (typeof document !== "undefined") {
     constructor(alca, gravador) {
       this.alca = alca;
       this.gravador = gravador;
+      this.aberto = true;
     }
     async escrever(posicao, bytes) {
       await this.gravador.write({ type: "write", position: posicao, data: bytes });
     }
-    async fechar() {
+    async guardar() {
+      if (!this.aberto) return;
+      this.aberto = false;
       await this.gravador.close();
+    }
+    async fechar() {
+      await this.guardar();
       return this.alca.getFile();
     }
+  }
+
+  function guardarParciais() {
+    estado.gravando = Promise.all(
+      estado.escritores.map((e) => (e instanceof EscritorArquivoGuardado ? e.guardar().catch(() => {}) : null))
+    );
+    return estado.gravando;
   }
 
   function chaveRetomada(codigo) {
@@ -782,11 +837,12 @@ if (typeof document !== "undefined") {
     const retomada = [];
     let usouMemoria = false;
     let pasta = null;
-    if (navigator.storage && navigator.storage.getDirectory) {
+    await estado.gravando;
+    const gravaEmFluxo = typeof FileSystemFileHandle !== "undefined" && "createWritable" in FileSystemFileHandle.prototype;
+    if (gravaEmFluxo && navigator.storage && navigator.storage.getDirectory) {
       try { pasta = await navigator.storage.getDirectory(); } catch { pasta = null; }
     }
     for (let i = 0; i < manifesto.arquivos.length; i++) {
-      const info = manifesto.arquivos[i];
       const guardado = retomadaGuardada ? retomadaGuardada.confirmados[i] || 0 : 0;
       if (pasta) {
         const nomeGuardado = "arqordie-" + normalizarCodigo(estado.codigo).toLowerCase() + "-" + i;
@@ -809,7 +865,6 @@ if (typeof document !== "undefined") {
           retomada.push(0);
         }
       }
-      void info;
     }
     return { escritores, retomada, usouMemoria };
   }
@@ -836,6 +891,8 @@ if (typeof document !== "undefined") {
     estado.conn = conn;
     estado.transferindo = true;
     estado.terminou = false;
+    estado.controle = { pausado: false, cancelado: false };
+    const controle = estado.controle;
     criarRecebedor(conn, {
       aoManifesto: async (manifesto) => {
         estado.manifesto = manifesto;
@@ -906,8 +963,20 @@ if (typeof document !== "undefined") {
           fecharBotoesTransferencia();
           try { localStorage.removeItem(chaveRetomada(estado.codigo)); } catch { /* sem armazenamento */ }
         }
+        if (nome === "pausado-remoto") {
+          aviso("aviso-transferencia", t("remetentePausou"));
+          mostrar($("botao-pausar"), false);
+          mostrar($("botao-continuar"), true);
+        }
+        if (nome === "continuando") {
+          aviso("aviso-transferencia", t("transferindo"));
+          mostrar($("botao-pausar"), true);
+          mostrar($("botao-continuar"), false);
+        }
         if (nome === "queda" && !estado.terminou) {
           estado.transferindo = false;
+          guardarParciais();
+          if (controle.cancelado) return;
           if (detalhe && detalhe.confirmados) estado.confirmados = detalhe.confirmados;
           guardarRetomada();
           aviso(
@@ -919,6 +988,8 @@ if (typeof document !== "undefined") {
           mostrar($("botao-continuar"), true);
         }
         if (nome === "cancelado-remoto") {
+          controle.cancelado = true;
+          guardarParciais();
           aviso("aviso-transferencia", t("remetenteCancelou"), "erro");
           fecharBotoesTransferencia();
         }

@@ -40,6 +40,10 @@ Três camadas separadas, para trocar uma sem refazer o programa:
 2. **Apresentação dos aparelhos**, camada trocável: o código de pareamento apresenta os dois e o QR é gerado localmente no aparelho, nunca por serviço externo que receba o código.
 3. **Motor de transferência**, direto entre os aparelhos, em pedaços com controle de fluxo, conferência de cada pedaço, resumo de integridade do arquivo inteiro, pausa, cancelar e retomada pelo ponto confirmado.
 
+## Conferir o motor
+
+`node teste.js`
+
 ## Estado
 
 Código completo construído em pedaços reais:
@@ -94,6 +98,10 @@ Three separate layers, so one can be swapped without rebuilding the program:
 1. **Static screen**, in Portuguese and English, Portuguese by default, choice saved on the device, large entry buttons, no sign-up and no password.
 2. **Device introduction**, a swappable layer: the pairing code introduces the two and the QR is generated locally on the device, never by an outside service that receives the code.
 3. **Transfer engine**, straight between the devices, in chunks with flow control, per-chunk checking, whole-file integrity summary, pause, cancel and resume from the confirmed point.
+
+## Check the engine
+
+`node teste.js`
 
 ## Status
 
