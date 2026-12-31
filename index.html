@@ -21,7 +21,7 @@
     <h1 data-i18n="titulo">Arquivo grande, direto de aparelho para aparelho.</h1>
     <p class="chamada" data-i18n="chamada">Sem subir para nuvem, sem picar em partes. Você escolhe o arquivo, passa o código, e ele atravessa direto para o outro aparelho. Sem cadastro, sem senha.</p>
 
-    <section class="acoes" aria-label="Enviar ou receber arquivo">
+    <section class="acoes" aria-label="Enviar ou receber arquivo" data-i18n-aria="acoesRotulo">
       <button class="acao acao-enviar" id="botao-enviar" type="button">
         <span class="acao-titulo" data-i18n="enviarTitulo">Enviar arquivo</span>
         <span class="acao-texto" data-i18n="enviarTexto">Vídeo pesado, pasta de fotos, o que for</span>
@@ -42,7 +42,7 @@
       <div id="caixa-codigo" class="oculto">
         <p class="aviso" data-i18n="passeCodigo">Passe este código só para quem vai receber, ou mostre o QR:</p>
         <p class="codigo-grande" id="codigo-enviar"></p>
-        <div class="qr" id="qr-enviar" aria-label="QR com o endereço e o código de recebimento"></div>
+        <div class="qr" id="qr-enviar" aria-label="QR com o endereço e o código de recebimento" data-i18n-aria="qrRotulo"></div>
       </div>
       <div class="botoes">
         <button class="botao" id="botao-gerar-codigo" type="button" disabled data-i18n="gerarCodigo">Gerar código e aguardar</button>
@@ -72,7 +72,7 @@
     <section class="painel oculto" id="painel-transferencia" aria-labelledby="transferencia-titulo">
       <h2 id="transferencia-titulo" data-i18n="transferencia">Transferência</h2>
       <p class="aviso" id="aviso-transferencia"></p>
-      <div class="progresso-caixa" role="progressbar" aria-label="Progresso da transferência" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progresso-caixa">
+      <div class="progresso-caixa" role="progressbar" aria-label="Progresso da transferência" data-i18n-aria="progressoRotulo" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progresso-caixa">
         <div class="progresso-barra" id="progresso-barra"></div>
       </div>
       <div class="numeros">
@@ -89,6 +89,14 @@
       <ul class="lista-arquivos" id="lista-recebidos"></ul>
     </section>
 
+    <section class="painel" aria-labelledby="teste-titulo">
+      <h2 id="teste-titulo" data-i18n="testeTitulo">Testar neste aparelho</h2>
+      <p class="aviso" data-i18n="testeTexto">Cria dois pares neste mesmo aparelho, manda um arquivo de teste entre eles e confere a integridade. Isso prova o motor aqui dentro. Não substitui o teste real entre dois aparelhos.</p>
+      <p class="aviso" id="aviso-teste"></p>
+      <div class="botoes">
+        <button class="botao botao-secundario" id="botao-testar" type="button" data-i18n="testeTitulo">Testar neste aparelho</button>
+      </div>
+    </section>
 
     <section class="combinado" aria-labelledby="combinado-titulo">
       <h2 id="combinado-titulo" data-i18n="combinadoTitulo">Antes de usar, o combinado honesto</h2>
