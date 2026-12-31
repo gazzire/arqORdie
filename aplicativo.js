@@ -262,18 +262,313 @@ function impressaoManifesto(arquivos) {
   return arquivos.map((a) => a.nome + "|" + a.tamanho + "|" + (a.modificado || 0)).join(";");
 }
 
-/* Tela de enviar: escolher arquivos, gerar código e QR, aguardar quem recebe. */
+/* Motor de transferência, separado da tela e da apresentação dos aparelhos. */
+
+class EscritorMemoria {
+  constructor() {
+    this.partes = [];
+    this.tamanho = 0;
+  }
+  async escrever(posicao, bytes) {
+    this.partes.push({ posicao, bytes: bytes.slice() });
+    this.tamanho = Math.max(this.tamanho, posicao + bytes.length);
+  }
+  async fechar() {
+    const tudo = new Uint8Array(this.tamanho);
+    for (const parte of this.partes) tudo.set(parte.bytes, parte.posicao);
+    return tudo;
+  }
+}
+
+function esperar(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function bufferDoCanal(conn) {
+  if (conn.dataChannel && typeof conn.dataChannel.bufferedAmount === "number") {
+    return conn.dataChannel.bufferedAmount;
+  }
+  if (typeof conn.bufferSize === "number") return conn.bufferSize;
+  return 0;
+}
+
+async function resumirFonte(arquivo, aoAndar) {
+  const resumo = new ResumoSha256();
+  let lidos = 0;
+  while (lidos < arquivo.tamanho) {
+    const fim = Math.min(arquivo.tamanho, lidos + 1024 * 1024);
+    resumo.atualizar(await arquivo.ler(lidos, fim));
+    lidos = fim;
+    if (aoAndar) aoAndar(lidos, arquivo.tamanho);
+  }
+  return resumo.concluirHex();
+}
+
+async function enviarArquivos(conn, arquivos, opcoes) {
+  const opts = opcoes || {};
+  const controle = opts.controle || { pausado: false, cancelado: false };
+  const total = arquivos.reduce((soma, a) => soma + a.tamanho, 0);
+  let aceite = null;
+  let resolverAceite;
+  let rejeitarAceite;
+  const promessaAceite = new Promise((resolve, reject) => {
+    resolverAceite = resolve;
+    rejeitarAceite = reject;
+  });
+  const confirmados = arquivos.map(() => 0);
+  let caiu = false;
+  let terminou = false;
+
+  function totalConfirmado() {
+    return confirmados.reduce((soma, n) => soma + n, 0);
+  }
+  function avisarProgresso() {
+    if (opts.aoProgresso) opts.aoProgresso(totalConfirmado(), total);
+  }
+
+  conn.on("data", (dados) => {
+    if (!dados || typeof dados !== "object" || dados instanceof ArrayBuffer || ArrayBuffer.isView(dados)) return;
+    if (dados.tipo === "aceite") {
+      aceite = dados;
+      const retomada = Array.isArray(dados.retomada) ? dados.retomada : [];
+      arquivos.forEach((arquivo, i) => {
+        confirmados[i] = Math.min(arquivo.tamanho, Math.max(0, retomada[i] || 0));
+      });
+      avisarProgresso();
+      resolverAceite(dados);
+    } else if (dados.tipo === "recusa") {
+      rejeitarAceite(Object.assign(new Error("Quem recebe recusou a transferência."), { chave: "receptorRecusou" }));
+    } else if (dados.tipo === "confirmado") {
+      const i = dados.indiceArquivo;
+      if (arquivos[i]) confirmados[i] = Math.max(confirmados[i], Math.min(arquivos[i].tamanho, dados.bytes || 0));
+      avisarProgresso();
+    } else if (dados.tipo === "pausar") {
+      controle.pausado = true;
+      if (opts.aoEstado) opts.aoEstado("pausado-remoto");
+    } else if (dados.tipo === "continuar") {
+      controle.pausado = false;
+      if (opts.aoEstado) opts.aoEstado("continuando");
+    } else if (dados.tipo === "cancelar") {
+      controle.cancelado = true;
+      rejeitarAceite(Object.assign(new Error("Quem recebe cancelou a transferência."), { chave: "receptorCancelou" }));
+    }
+  });
+  conn.on("close", () => {
+    caiu = true;
+    if (!terminou) rejeitarAceite(Object.assign(new Error("A conexão caiu."), { chave: "conexaoCaiu" }));
+  });
+  conn.on("error", () => {
+    caiu = true;
+    if (!terminou) rejeitarAceite(Object.assign(new Error("A conexão caiu."), { chave: "conexaoCaiu" }));
+  });
+
+  const enviarSeguro = (dados) => {
+    try {
+      conn.send(dados);
+    } catch {
+      caiu = true;
+      throw Object.assign(new Error("A conexão caiu."), { chave: "conexaoCaiu" });
+    }
+  };
+
+  enviarSeguro({
+    tipo: "manifesto",
+    arquivos: arquivos.map((a) => ({
+      nome: a.nome,
+      tamanho: a.tamanho,
+      tipoArquivo: a.tipoArquivo || "",
+      modificado: a.modificado || 0
+    })),
+    total
+  });
+
+  await promessaAceite;
+  if (opts.aoEstado) opts.aoEstado("aceito");
+
+  for (let indice = 0; indice < arquivos.length; indice++) {
+    const arquivo = arquivos[indice];
+    const inicio = confirmados[indice];
+    if (opts.aoEstado) opts.aoEstado("conferindo", { indiceArquivo: indice, nome: arquivo.nome });
+    const sha256 = arquivo.sha256 || (await resumirFonte(arquivo));
+    if (caiu) throw Object.assign(new Error("A conexão caiu."), { chave: "conexaoCaiu" });
+    if (controle.cancelado) throw Object.assign(new Error("Transferência cancelada."), { chave: "transferenciaCancelada" });
+    enviarSeguro({ tipo: "inicio-arquivo", indiceArquivo: indice, sha256, inicio });
+
+    for (const pedaco of planejarPedacos(arquivo.tamanho, inicio)) {
+      while (controle.pausado && !controle.cancelado && !caiu) await esperar(200);
+      if (controle.cancelado) {
+        try { conn.send({ tipo: "cancelar" }); } catch { /* canal já fechado */ }
+        throw Object.assign(new Error("Transferência cancelada."), { chave: "transferenciaCancelada" });
+      }
+      if (caiu || conn.open === false) throw Object.assign(new Error("A conexão caiu."), { chave: "conexaoCaiu" });
+      while (bufferDoCanal(conn) > LIMITE_BUFFER && !caiu && !controle.cancelado) {
+        await esperar(30);
+      }
+      const bytes = await arquivo.ler(pedaco.posicao, pedaco.fim);
+      enviarSeguro(montarPedaco(indice, pedaco.posicao, bytes));
+      if (opts.aoEnviarPedaco) opts.aoEnviarPedaco(indice, pedaco.posicao, bytes.length);
+    }
+    enviarSeguro({ tipo: "fim-arquivo", indiceArquivo: indice, sha256 });
+  }
+
+  terminou = true;
+  enviarSeguro({ tipo: "fim-tudo", total });
+  if (opts.aoEstado) opts.aoEstado("enviado");
+  return { total, confirmados: [...confirmados] };
+}
+
+function criarRecebedor(conn, opcoes) {
+  const opts = opcoes || {};
+  let manifesto = null;
+  let escritores = [];
+  let resumos = [];
+  let hashesEsperados = [];
+  let confirmados = [];
+  let total = 0;
+  let fila = Promise.resolve();
+  let pedacosDesdeConfirmacao = 0;
+  let terminou = false;
+
+  function totalConfirmado() {
+    return confirmados.reduce((soma, n) => soma + n, 0);
+  }
+  function avisarProgresso() {
+    if (opts.aoProgresso) opts.aoProgresso(totalConfirmado(), total);
+  }
+  function confirmar(indice) {
+    try {
+      conn.send({ tipo: "confirmado", indiceArquivo: indice, bytes: confirmados[indice] });
+    } catch { /* canal já fechado */ }
+    avisarProgresso();
+    if (opts.aoConfirmar) opts.aoConfirmar([...confirmados], resumos.map((r) => (r ? r.exportarEstado() : null)));
+  }
+
+  async function tratarControle(dados) {
+    if (dados.tipo === "manifesto") {
+      manifesto = dados;
+      total = dados.total || dados.arquivos.reduce((soma, a) => soma + a.tamanho, 0);
+      const decisao = await opts.aoManifesto(dados);
+      if (!decisao || !decisao.aceitar) {
+        conn.send({ tipo: "recusa" });
+        if (opts.aoEstado) opts.aoEstado("recusado");
+        return;
+      }
+      escritores = decisao.escritores;
+      resumos = decisao.resumos || dados.arquivos.map(() => new ResumoSha256());
+      confirmados = dados.arquivos.map((a, i) =>
+        Math.min(a.tamanho, Math.max(0, (decisao.retomada || [])[i] || 0))
+      );
+      hashesEsperados = dados.arquivos.map(() => "");
+      avisarProgresso();
+      conn.send({ tipo: "aceite", retomada: [...confirmados] });
+      if (opts.aoEstado) opts.aoEstado("aceito");
+    } else if (dados.tipo === "inicio-arquivo") {
+      hashesEsperados[dados.indiceArquivo] = dados.sha256 || "";
+      if (opts.aoEstado) opts.aoEstado("recebendo", { indiceArquivo: dados.indiceArquivo });
+    } else if (dados.tipo === "fim-arquivo") {
+      const indice = dados.indiceArquivo;
+      const info = manifesto.arquivos[indice];
+      if (confirmados[indice] !== info.tamanho) {
+        throw Object.assign(new Error("Arquivo " + info.nome + " chegou incompleto."), { chave: "arquivoIncompleto", valores: { nome: info.nome } });
+      }
+      const sha256 = resumos[indice].concluirHex();
+      const esperado = dados.sha256 || hashesEsperados[indice];
+      if (esperado && sha256 !== esperado) {
+        throw Object.assign(new Error("A integridade de " + info.nome + " não conferiu. Não use este arquivo."), { chave: "integridadeNaoConferiu", valores: { nome: info.nome } });
+      }
+      const resultado = await escritores[indice].fechar();
+      confirmar(indice);
+      if (opts.aoArquivoPronto) {
+        await opts.aoArquivoPronto({ indiceArquivo: indice, info, resultado, sha256 });
+      }
+    } else if (dados.tipo === "fim-tudo") {
+      terminou = true;
+      if (opts.aoEstado) opts.aoEstado("recebido");
+      if (opts.aoTerminar) opts.aoTerminar({ total, confirmados: [...confirmados] });
+    } else if (dados.tipo === "cancelar") {
+      if (opts.aoEstado) opts.aoEstado("cancelado-remoto");
+    }
+  }
+
+  async function tratarPedaco(dados) {
+    const pedaco = lerPedaco(dados);
+    if (!pedaco) throw Object.assign(new Error("Chegou um pedaço inválido. A transferência foi interrompida por segurança."), { chave: "pedacoInvalido" });
+    const indice = pedaco.indiceArquivo;
+    if (!manifesto || !manifesto.arquivos[indice]) throw Object.assign(new Error("Chegou pedaço de arquivo desconhecido."), { chave: "pedacoDesconhecido" });
+    if (pedaco.posicao < confirmados[indice]) return;
+    if (pedaco.posicao !== confirmados[indice]) {
+      throw Object.assign(new Error("Chegou pedaço fora de ordem. Reconecte com o mesmo código para retomar."), { chave: "pedacoForaOrdem" });
+    }
+    await escritores[indice].escrever(pedaco.posicao, pedaco.conteudo);
+    resumos[indice].atualizar(pedaco.conteudo);
+    confirmados[indice] += pedaco.conteudo.length;
+    pedacosDesdeConfirmacao++;
+    if (pedacosDesdeConfirmacao >= 8 || confirmados[indice] === manifesto.arquivos[indice].tamanho) {
+      pedacosDesdeConfirmacao = 0;
+      confirmar(indice);
+    } else {
+      avisarProgresso();
+    }
+  }
+
+  conn.on("data", (dados) => {
+    fila = fila
+      .then(() => {
+        if (dados instanceof ArrayBuffer || ArrayBuffer.isView(dados)) return tratarPedaco(dados);
+        return tratarControle(dados);
+      })
+      .catch((erro) => {
+        if (opts.aoErro) opts.aoErro(erro);
+        try { conn.send({ tipo: "erro", mensagem: String(erro.message || erro) }); } catch { /* canal já fechado */ }
+      });
+  });
+  conn.on("close", () => {
+    if (!terminou && opts.aoEstado) opts.aoEstado("queda", { confirmados: [...confirmados] });
+  });
+  conn.on("error", () => {
+    if (!terminou && opts.aoEstado) opts.aoEstado("queda", { confirmados: [...confirmados] });
+  });
+
+  return {
+    get terminou() { return terminou; },
+    get confirmados() { return [...confirmados]; },
+    aguardarFila: () => fila
+  };
+}
+
+/* Tela. Só roda no navegador. */
 if (typeof document !== "undefined") {
   const $ = (id) => document.getElementById(id);
   const t = (chave, valores) => window.ArqIdioma ? window.ArqIdioma.t(chave, valores) : chave;
-  const estado = { peer: null, conn: null, codigo: "", arquivos: [] };
+  const traduzirErro = (erro) => erro && erro.chave ? t(erro.chave, erro.valores) : String((erro && erro.message) || erro);
+  const estado = {
+    peer: null,
+    conn: null,
+    codigo: "",
+    arquivos: [],
+    controle: { pausado: false, cancelado: false },
+    transferindo: false,
+    terminou: false,
+    manifesto: null,
+    escritores: [],
+    resumos: [],
+    confirmados: [],
+    jaAceitou: false,
+    cameraFluxo: null,
+    cameraAtiva: false,
+    ultimoProgresso: { bytes: 0, quando: 0, velocidade: 0 }
+  };
 
-  function mostrar(elemento, sim) { elemento.classList.toggle("oculto", !sim); }
+  function mostrar(elemento, sim) {
+    elemento.classList.toggle("oculto", !sim);
+  }
+
   function aviso(id, texto, classe) {
     const elemento = $(id);
     elemento.textContent = texto;
     elemento.className = "aviso" + (classe ? " " + classe : "");
   }
+
   function listarArquivos(idLista, arquivos) {
     const lista = $(idLista);
     lista.innerHTML = "";
@@ -288,6 +583,55 @@ if (typeof document !== "undefined") {
       lista.appendChild(item);
     }
   }
+
+  function atualizarProgresso(feitos, total) {
+    const porcentagem = total > 0 ? Math.min(100, Math.floor((feitos / total) * 100)) : 100;
+    $("progresso-barra").style.width = porcentagem + "%";
+    $("progresso-caixa").setAttribute("aria-valuenow", String(porcentagem));
+    $("numero-progresso").textContent = porcentagem + "%";
+    $("numero-bytes").textContent = formatarTamanho(feitos) + " " + t("de") + " " + formatarTamanho(total);
+    const agora = performance.now();
+    const anterior = estado.ultimoProgresso;
+    if (anterior.quando && agora > anterior.quando && feitos >= anterior.bytes) {
+      const instantanea = ((feitos - anterior.bytes) * 1000) / (agora - anterior.quando);
+      anterior.velocidade = anterior.velocidade
+        ? anterior.velocidade * 0.75 + instantanea * 0.25
+        : instantanea;
+    }
+    anterior.bytes = feitos;
+    anterior.quando = agora;
+    $("numero-velocidade").textContent = formatarVelocidade(anterior.velocidade);
+    $("numero-tempo").textContent =
+      anterior.velocidade > 0 && feitos < total
+        ? formatarTempo((total - feitos) / anterior.velocidade)
+        : "";
+  }
+
+  function abrirPainelTransferencia(texto) {
+    mostrar($("painel-transferencia"), true);
+    aviso("aviso-transferencia", texto);
+    mostrar($("botao-pausar"), true);
+    mostrar($("botao-cancelar-transferencia"), true);
+    mostrar($("botao-continuar"), false);
+    $("painel-transferencia").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function fecharBotoesTransferencia() {
+    mostrar($("botao-pausar"), false);
+    mostrar($("botao-continuar"), false);
+    mostrar($("botao-cancelar-transferencia"), false);
+  }
+
+  function fonteDoArquivo(arquivo) {
+    return {
+      nome: arquivo.name,
+      tamanho: arquivo.size,
+      tipoArquivo: arquivo.type || "",
+      modificado: arquivo.lastModified || 0,
+      ler: async (inicio, fim) => new Uint8Array(await arquivo.slice(inicio, fim).arrayBuffer())
+    };
+  }
+
   function desenharQr(endereco) {
     const caixa = $("qr-enviar");
     caixa.innerHTML = "";
@@ -300,12 +644,62 @@ if (typeof document !== "undefined") {
     qr.make();
     caixa.innerHTML = qr.createSvgTag({ cellSize: 6, margin: 8, scalable: true });
   }
+
   function encerrarPar() {
     try { if (estado.conn) estado.conn.close(); } catch { /* já fechado */ }
     try { if (estado.peer) estado.peer.destroy(); } catch { /* já encerrado */ }
     estado.conn = null;
     estado.peer = null;
   }
+
+  async function conduzirEnvio(conn) {
+    estado.conn = conn;
+    estado.transferindo = true;
+    estado.terminou = false;
+    estado.controle = { pausado: false, cancelado: false };
+    abrirPainelTransferencia(t("conectadoAguardandoAceite"));
+    try {
+      await enviarArquivos(conn, estado.arquivos.map(fonteDoArquivo), {
+        controle: estado.controle,
+        aoProgresso: atualizarProgresso,
+        aoEstado: (nome, detalhe) => {
+          if (nome === "aceito") aviso("aviso-transferencia", t("aceitoTransferindo"));
+          if (nome === "conferindo") aviso("aviso-transferencia", t("conferindoArquivo", { nome: detalhe.nome }));
+          if (nome === "pausado-remoto") {
+            aviso("aviso-transferencia", t("receptorPausou"));
+            mostrar($("botao-pausar"), false);
+            mostrar($("botao-continuar"), true);
+          }
+          if (nome === "continuando") {
+            aviso("aviso-transferencia", t("transferindo"));
+            mostrar($("botao-pausar"), true);
+            mostrar($("botao-continuar"), false);
+          }
+        }
+      });
+      estado.terminou = true;
+      aviso("aviso-transferencia", t("enviadoConferido"), "sucesso");
+      aviso("aviso-enviar", t("envioConcluido"), "sucesso");
+      fecharBotoesTransferencia();
+      mostrar($("botao-cancelar-envio"), false);
+    } catch (erro) {
+      if (estado.controle.cancelado) {
+        aviso("aviso-transferencia", t("envioCancelado"), "erro");
+        fecharBotoesTransferencia();
+      } else {
+        aviso(
+          "aviso-transferencia",
+          t("quedaEnvio"),
+          "erro"
+        );
+        mostrar($("botao-pausar"), false);
+        mostrar($("botao-continuar"), false);
+      }
+    } finally {
+      estado.transferindo = false;
+    }
+  }
+
   function iniciarEnvio() {
     if (!estado.arquivos.length) return;
     if (typeof Peer === "undefined") {
@@ -321,41 +715,320 @@ if (typeof document !== "undefined") {
     mostrar($("botao-cancelar-envio"), true);
     $("botao-gerar-codigo").disabled = true;
     aviso("aviso-enviar", t("codigoCriado"));
+
     const peer = new Peer(identificadorDoCodigo(estado.codigo), { debug: 0 });
     estado.peer = peer;
-    peer.on("open", () => aviso("aviso-enviar", t("prontoPasseCodigo")));
+    peer.on("open", () => {
+      aviso("aviso-enviar", t("prontoPasseCodigo"));
+    });
     peer.on("connection", (conn) => {
-      estado.conn = conn;
-      conn.on("open", () => {
-        conn.send({
-          tipo: "manifesto",
-          arquivos: estado.arquivos.map((a) => ({
-            nome: a.name, tamanho: a.size, tipoArquivo: a.type || "", modificado: a.lastModified || 0
-          })),
-          total: estado.arquivos.reduce((soma, a) => soma + a.size, 0)
-        });
-        aviso("aviso-enviar", t("conectadoAguardandoAceite"));
-      });
-      conn.on("data", (dados) => {
-        if (dados && dados.tipo === "aceite") aviso("aviso-enviar", t("aceitoProximoPedaco"), "sucesso");
-        if (dados && dados.tipo === "recusa") aviso("aviso-enviar", t("recusado"), "erro");
-      });
+      conn.on("open", () => conduzirEnvio(conn));
     });
     peer.on("error", (erro) => {
       if (erro && erro.type === "unavailable-id") {
         aviso("aviso-enviar", t("codigoEmUso"), "erro");
         iniciarEnvio();
-      } else {
+      } else if (!estado.transferindo) {
         aviso("aviso-enviar", t("apresentacaoFalhouGerar"), "erro");
         $("botao-gerar-codigo").disabled = false;
       }
     });
   }
 
-  function ligarTelaEnviar() {
+  /* Gravação do lado de quem recebe. */
+  class EscritorArquivoGuardado {
+    constructor(alca, gravador) {
+      this.alca = alca;
+      this.gravador = gravador;
+    }
+    async escrever(posicao, bytes) {
+      await this.gravador.write({ type: "write", position: posicao, data: bytes });
+    }
+    async fechar() {
+      await this.gravador.close();
+      return this.alca.getFile();
+    }
+  }
+
+  function chaveRetomada(codigo) {
+    return "arqordie-retomada-" + normalizarCodigo(codigo);
+  }
+
+  function guardarRetomada() {
+    if (!estado.codigo || !estado.manifesto) return;
+    try {
+      localStorage.setItem(chaveRetomada(estado.codigo), JSON.stringify({
+        impressao: impressaoManifesto(estado.manifesto.arquivos),
+        confirmados: estado.confirmados,
+        resumos: estado.resumos.map((r) => (r ? r.exportarEstado() : null))
+      }));
+    } catch { /* armazenamento cheio ou bloqueado: a retomada vale nesta sessão */ }
+  }
+
+  function lerRetomada(codigo, manifesto) {
+    try {
+      const bruto = localStorage.getItem(chaveRetomada(codigo));
+      if (!bruto) return null;
+      const dados = JSON.parse(bruto);
+      if (dados.impressao !== impressaoManifesto(manifesto.arquivos)) return null;
+      return dados;
+    } catch {
+      return null;
+    }
+  }
+
+  async function prepararEscritores(manifesto, retomadaGuardada) {
+    const escritores = [];
+    const retomada = [];
+    let usouMemoria = false;
+    let pasta = null;
+    if (navigator.storage && navigator.storage.getDirectory) {
+      try { pasta = await navigator.storage.getDirectory(); } catch { pasta = null; }
+    }
+    for (let i = 0; i < manifesto.arquivos.length; i++) {
+      const info = manifesto.arquivos[i];
+      const guardado = retomadaGuardada ? retomadaGuardada.confirmados[i] || 0 : 0;
+      if (pasta) {
+        const nomeGuardado = "arqordie-" + normalizarCodigo(estado.codigo).toLowerCase() + "-" + i;
+        const alca = await pasta.getFileHandle(nomeGuardado, { create: true });
+        const existente = await alca.getFile();
+        const confirmado = existente.size >= guardado ? guardado : 0;
+        const gravador = await alca.createWritable({ keepExistingData: confirmado > 0 });
+        if (confirmado === 0) await gravador.truncate(0);
+        else if (existente.size > confirmado) await gravador.truncate(confirmado);
+        escritores.push(new EscritorArquivoGuardado(alca, gravador));
+        retomada.push(confirmado);
+      } else {
+        usouMemoria = true;
+        const anterior = estado.escritores[i];
+        if (anterior instanceof EscritorMemoria && guardado > 0 && anterior.tamanho >= guardado) {
+          escritores.push(anterior);
+          retomada.push(guardado);
+        } else {
+          escritores.push(new EscritorMemoria());
+          retomada.push(0);
+        }
+      }
+      void info;
+    }
+    return { escritores, retomada, usouMemoria };
+  }
+
+  function oferecerDownload(info, resultado) {
+    const lista = $("lista-recebidos");
+    const item = document.createElement("li");
+    const link = document.createElement("a");
+    const blob = resultado instanceof Blob
+      ? resultado
+      : new Blob([resultado], { type: info.tipoArquivo || "application/octet-stream" });
+    link.href = URL.createObjectURL(blob);
+    link.download = info.nome;
+    link.textContent = t("salvar", { nome: info.nome });
+    const tamanho = document.createElement("span");
+    tamanho.className = "tamanho";
+    tamanho.textContent = formatarTamanho(info.tamanho);
+    item.append(link, tamanho);
+    lista.appendChild(item);
+    link.click();
+  }
+
+  function conduzirRecebimento(conn) {
+    estado.conn = conn;
+    estado.transferindo = true;
+    estado.terminou = false;
+    criarRecebedor(conn, {
+      aoManifesto: async (manifesto) => {
+        estado.manifesto = manifesto;
+        listarArquivos("lista-receber", manifesto.arquivos);
+        const retomadaGuardada = lerRetomada(estado.codigo, manifesto);
+        const tinhaParcial = retomadaGuardada && retomadaGuardada.confirmados.some((n) => n > 0);
+        if (estado.jaAceitou) {
+          aviso("aviso-receber", t("reconectadoRetomando"));
+        } else {
+          aviso(
+            "aviso-receber",
+            tinhaParcial
+              ? t("confiraComParcial")
+              : t("confiraAntesAceitar")
+          );
+          mostrar($("botoes-aceite"), true);
+          const aceitou = await new Promise((resolve) => {
+            $("botao-aceitar").onclick = () => resolve(true);
+            $("botao-recusar").onclick = () => resolve(false);
+          });
+          mostrar($("botoes-aceite"), false);
+          if (!aceitou) {
+            aviso("aviso-receber", t("recusado"), "erro");
+            return { aceitar: false };
+          }
+          estado.jaAceitou = true;
+        }
+        const preparado = await prepararEscritores(manifesto, retomadaGuardada);
+        estado.escritores = preparado.escritores;
+        estado.confirmados = [...preparado.retomada];
+        estado.resumos = manifesto.arquivos.map((info, i) => {
+          const guardado = retomadaGuardada && retomadaGuardada.resumos
+            ? retomadaGuardada.resumos[i]
+            : null;
+          return preparado.retomada[i] > 0 && guardado
+            ? new ResumoSha256(guardado)
+            : new ResumoSha256();
+        });
+        if (preparado.usouMemoria) {
+          aviso(
+            "aviso-receber",
+            t("memoriaAviso"),
+            "erro"
+          );
+        }
+        abrirPainelTransferencia(t("aceitoRecebendo"));
+        return {
+          aceitar: true,
+          escritores: estado.escritores,
+          resumos: estado.resumos,
+          retomada: preparado.retomada
+        };
+      },
+      aoProgresso: atualizarProgresso,
+      aoConfirmar: (confirmados) => {
+        estado.confirmados = confirmados;
+        guardarRetomada();
+      },
+      aoArquivoPronto: async ({ info, resultado }) => {
+        oferecerDownload(info, resultado);
+        aviso("aviso-transferencia", t("arquivoChegou", { nome: info.nome }), "sucesso");
+      },
+      aoEstado: (nome, detalhe) => {
+        if (nome === "recebido") {
+          estado.terminou = true;
+          estado.transferindo = false;
+          aviso("aviso-transferencia", t("recebidoConferido"), "sucesso");
+          fecharBotoesTransferencia();
+          try { localStorage.removeItem(chaveRetomada(estado.codigo)); } catch { /* sem armazenamento */ }
+        }
+        if (nome === "queda" && !estado.terminou) {
+          estado.transferindo = false;
+          if (detalhe && detalhe.confirmados) estado.confirmados = detalhe.confirmados;
+          guardarRetomada();
+          aviso(
+            "aviso-transferencia",
+            t("quedaRecebimento"),
+            "erro"
+          );
+          mostrar($("botao-pausar"), false);
+          mostrar($("botao-continuar"), true);
+        }
+        if (nome === "cancelado-remoto") {
+          aviso("aviso-transferencia", t("remetenteCancelou"), "erro");
+          fecharBotoesTransferencia();
+        }
+      },
+      aoErro: (erro) => {
+        aviso("aviso-transferencia", traduzirErro(erro), "erro");
+      }
+    });
+  }
+
+  function conectarRecebimento() {
+    const codigo = normalizarCodigo($("entrada-codigo").value);
+    if (!codigoValido(codigo)) {
+      aviso("aviso-receber", t("codigoIncompleto"), "erro");
+      return;
+    }
+    if (typeof Peer === "undefined") {
+      aviso("aviso-receber", t("apresentacaoNaoCarregou"), "erro");
+      return;
+    }
+    if (estado.codigo !== codigo) {
+      estado.jaAceitou = false;
+      estado.escritores = [];
+      estado.resumos = [];
+      estado.confirmados = [];
+    }
+    estado.codigo = codigo;
+    encerrarPar();
+    aviso("aviso-receber", t("procurandoRemetente"));
+    const peer = new Peer({ debug: 0 });
+    estado.peer = peer;
+    peer.on("open", () => {
+      const conn = peer.connect(identificadorDoCodigo(codigo), { reliable: true });
+      conn.on("open", () => {
+        aviso("aviso-receber", t("conectadoAguardandoLista"));
+        conduzirRecebimento(conn);
+      });
+      conn.on("error", () => {
+        aviso("aviso-receber", t("naoConectou"), "erro");
+      });
+    });
+    peer.on("error", (erro) => {
+      if (erro && erro.type === "peer-unavailable") {
+        aviso("aviso-receber", t("ninguemAguardando"), "erro");
+      } else if (!estado.transferindo) {
+        aviso("aviso-receber", t("apresentacaoFalhou"), "erro");
+      }
+    });
+  }
+
+  async function lerQrPelaCamera() {
+    if (!("BarcodeDetector" in window) || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      aviso("aviso-receber", t("cameraNaoLeQr"), "erro");
+      return;
+    }
+    try {
+      const detector = new BarcodeDetector({ formats: ["qr_code"] });
+      const fluxo = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment" },
+        audio: false
+      });
+      estado.cameraFluxo = fluxo;
+      estado.cameraAtiva = true;
+      const video = $("camera");
+      video.srcObject = fluxo;
+      mostrar(video, true);
+      mostrar($("botao-parar-camera"), true);
+      await video.play();
+      aviso("aviso-receber", t("aponteCamera"));
+      while (estado.cameraAtiva) {
+        const achados = await detector.detect(video);
+        for (const achado of achados) {
+          const codigo = codigoDoTextoLido(achado.rawValue || "");
+          if (codigo) {
+            pararCamera();
+            $("entrada-codigo").value = formatarCodigo(codigo);
+            conectarRecebimento();
+            return;
+          }
+        }
+        await esperar(250);
+      }
+    } catch {
+      pararCamera();
+      aviso("aviso-receber", t("cameraNaoAbriu"), "erro");
+    }
+  }
+
+  function pararCamera() {
+    estado.cameraAtiva = false;
+    if (estado.cameraFluxo) {
+      for (const trilha of estado.cameraFluxo.getTracks()) trilha.stop();
+      estado.cameraFluxo = null;
+    }
+    mostrar($("camera"), false);
+    mostrar($("botao-parar-camera"), false);
+  }
+
+  function ligarTela() {
+    $("idioma-pt").addEventListener("click", () => window.ArqIdioma && window.ArqIdioma.definir("pt"));
+    $("idioma-en").addEventListener("click", () => window.ArqIdioma && window.ArqIdioma.definir("en"));
     $("botao-enviar").addEventListener("click", () => {
       mostrar($("painel-enviar"), true);
+      mostrar($("painel-receber"), false);
       $("painel-enviar").scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    $("botao-receber").addEventListener("click", () => {
+      mostrar($("painel-receber"), true);
+      mostrar($("painel-enviar"), false);
+      $("painel-receber").scrollIntoView({ behavior: "smooth", block: "start" });
     });
     $("entrada-arquivos").addEventListener("change", (evento) => {
       estado.arquivos = [...evento.target.files];
@@ -376,137 +1049,15 @@ if (typeof document !== "undefined") {
       }
     });
     $("botao-cancelar-envio").addEventListener("click", () => {
+      estado.controle.cancelado = true;
+      try { if (estado.conn) estado.conn.send({ tipo: "cancelar" }); } catch { /* canal já fechado */ }
       encerrarPar();
       mostrar($("caixa-codigo"), false);
       mostrar($("botao-copiar-codigo"), false);
       mostrar($("botao-cancelar-envio"), false);
       $("botao-gerar-codigo").disabled = estado.arquivos.length === 0;
       aviso("aviso-enviar", t("envioCanceladoCodigo"), "erro");
-    });
-  }
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", ligarTelaEnviar);
-  else ligarTelaEnviar();
-}
-
-/* Tela de receber: digitar código ou ler QR, conferir nome e tamanho, aceitar ou recusar. */
-if (typeof document !== "undefined") {
-  const $ = (id) => document.getElementById(id);
-  const t = (chave, valores) => window.ArqIdioma ? window.ArqIdioma.t(chave, valores) : chave;
-  const estadoReceber = { peer: null, conn: null, cameraFluxo: null, cameraAtiva: false };
-
-  function mostrar(elemento, sim) { elemento.classList.toggle("oculto", !sim); }
-  function aviso(id, texto, classe) {
-    const elemento = $(id);
-    elemento.textContent = texto;
-    elemento.className = "aviso" + (classe ? " " + classe : "");
-  }
-  function listarArquivos(idLista, arquivos) {
-    const lista = $(idLista);
-    lista.innerHTML = "";
-    for (const arquivo of arquivos) {
-      const item = document.createElement("li");
-      const nome = document.createElement("span");
-      nome.textContent = arquivo.nome;
-      const tamanho = document.createElement("span");
-      tamanho.className = "tamanho";
-      tamanho.textContent = formatarTamanho(arquivo.tamanho);
-      item.append(nome, tamanho);
-      lista.appendChild(item);
-    }
-  }
-  function pararCamera() {
-    estadoReceber.cameraAtiva = false;
-    if (estadoReceber.cameraFluxo) {
-      for (const trilha of estadoReceber.cameraFluxo.getTracks()) trilha.stop();
-      estadoReceber.cameraFluxo = null;
-    }
-    mostrar($("camera"), false);
-    mostrar($("botao-parar-camera"), false);
-  }
-  async function lerQrPelaCamera() {
-    if (!("BarcodeDetector" in window) || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      aviso("aviso-receber", t("cameraNaoLeQr"), "erro");
-      return;
-    }
-    try {
-      const detector = new BarcodeDetector({ formats: ["qr_code"] });
-      const fluxo = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
-      estadoReceber.cameraFluxo = fluxo;
-      estadoReceber.cameraAtiva = true;
-      const video = $("camera");
-      video.srcObject = fluxo;
-      mostrar(video, true);
-      mostrar($("botao-parar-camera"), true);
-      await video.play();
-      aviso("aviso-receber", t("aponteCamera"));
-      while (estadoReceber.cameraAtiva) {
-        const achados = await detector.detect(video);
-        for (const achado of achados) {
-          const codigo = codigoDoTextoLido(achado.rawValue || "");
-          if (codigo) {
-            pararCamera();
-            $("entrada-codigo").value = formatarCodigo(codigo);
-            conectarRecebimento();
-            return;
-          }
-        }
-        await new Promise((resolve) => setTimeout(resolve, 250));
-      }
-    } catch {
-      pararCamera();
-      aviso("aviso-receber", t("cameraNaoAbriu"), "erro");
-    }
-  }
-  function conectarRecebimento() {
-    const codigo = normalizarCodigo($("entrada-codigo").value);
-    if (!codigoValido(codigo)) {
-      aviso("aviso-receber", t("codigoIncompleto"), "erro");
-      return;
-    }
-    if (typeof Peer === "undefined") {
-      aviso("aviso-receber", t("apresentacaoNaoCarregou"), "erro");
-      return;
-    }
-    try { if (estadoReceber.peer) estadoReceber.peer.destroy(); } catch { /* já encerrado */ }
-    aviso("aviso-receber", t("procurandoRemetente"));
-    const peer = new Peer({ debug: 0 });
-    estadoReceber.peer = peer;
-    peer.on("open", () => {
-      const conn = peer.connect(identificadorDoCodigo(codigo), { reliable: true });
-      estadoReceber.conn = conn;
-      conn.on("open", () => aviso("aviso-receber", t("conectadoAguardandoLista")));
-      conn.on("data", async (dados) => {
-        if (!dados || dados.tipo !== "manifesto") return;
-        listarArquivos("lista-receber", dados.arquivos);
-        aviso("aviso-receber", t("confiraAntesAceitar"));
-        mostrar($("botoes-aceite"), true);
-        const aceitou = await new Promise((resolve) => {
-          $("botao-aceitar").onclick = () => resolve(true);
-          $("botao-recusar").onclick = () => resolve(false);
-        });
-        mostrar($("botoes-aceite"), false);
-        if (!aceitou) {
-          conn.send({ tipo: "recusa" });
-          aviso("aviso-receber", t("recusado"), "erro");
-          return;
-        }
-        conn.send({ tipo: "aceite", retomada: dados.arquivos.map(() => 0) });
-        aviso("aviso-receber", t("aceiteEnviadoProximoPedaco"), "sucesso");
-      });
-      conn.on("error", () => aviso("aviso-receber", t("naoConectou"), "erro"));
-    });
-    peer.on("error", (erro) => {
-      if (erro && erro.type === "peer-unavailable") aviso("aviso-receber", t("ninguemAguardando"), "erro");
-      else aviso("aviso-receber", t("apresentacaoFalhou"), "erro");
-    });
-  }
-
-  function ligarTelaReceber() {
-    $("botao-receber").addEventListener("click", () => {
-      mostrar($("painel-receber"), true);
-      const painelEnviar = $("painel-enviar");
-      if (painelEnviar) mostrar(painelEnviar, false);
-      $("painel-receber").scrollIntoView({ behavior: "smooth", block: "start" });
+      fecharBotoesTransferencia();
     });
     $("botao-conectar").addEventListener("click", conectarRecebimento);
     $("entrada-codigo").addEventListener("keydown", (evento) => {
@@ -514,6 +1065,33 @@ if (typeof document !== "undefined") {
     });
     $("botao-ler-qr").addEventListener("click", lerQrPelaCamera);
     $("botao-parar-camera").addEventListener("click", pararCamera);
+    $("botao-pausar").addEventListener("click", () => {
+      estado.controle.pausado = true;
+      try { if (estado.conn) estado.conn.send({ tipo: "pausar" }); } catch { /* canal já fechado */ }
+      aviso("aviso-transferencia", t("pausado"));
+      mostrar($("botao-pausar"), false);
+      mostrar($("botao-continuar"), true);
+    });
+    $("botao-continuar").addEventListener("click", () => {
+      if (!estado.transferindo && estado.jaAceitou && estado.codigo) {
+        conectarRecebimento();
+        return;
+      }
+      estado.controle.pausado = false;
+      try { if (estado.conn) estado.conn.send({ tipo: "continuar" }); } catch { /* canal já fechado */ }
+      aviso("aviso-transferencia", t("continuando"));
+      mostrar($("botao-pausar"), true);
+      mostrar($("botao-continuar"), false);
+    });
+    $("botao-cancelar-transferencia").addEventListener("click", () => {
+      estado.controle.cancelado = true;
+      try { if (estado.conn) estado.conn.send({ tipo: "cancelar" }); } catch { /* canal já fechado */ }
+      encerrarPar();
+      estado.transferindo = false;
+      aviso("aviso-transferencia", t("canceladoNesteAparelho"), "erro");
+      fecharBotoesTransferencia();
+    });
+
     const codigoDoQr = codigoDoEndereco(window.location.href);
     if (codigoDoQr) {
       $("entrada-codigo").value = formatarCodigo(codigoDoQr);
@@ -521,6 +1099,34 @@ if (typeof document !== "undefined") {
       aviso("aviso-receber", t("codigoLidoQr"));
     }
   }
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", ligarTelaReceber);
-  else ligarTelaReceber();
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", ligarTela);
+  } else {
+    ligarTela();
+  }
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    gerarCodigo,
+    formatarCodigo,
+    normalizarCodigo,
+    codigoValido,
+    identificadorDoCodigo,
+    montarEnderecoQr,
+    codigoDoEndereco,
+    codigoDoTextoLido,
+    formatarTamanho,
+    crc32,
+    ResumoSha256,
+    montarPedaco,
+    lerPedaco,
+    planejarPedacos,
+    impressaoManifesto,
+    EscritorMemoria,
+    enviarArquivos,
+    criarRecebedor,
+    TAMANHO_PEDACO
+  };
 }

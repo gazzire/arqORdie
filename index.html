@@ -69,6 +69,25 @@
       </div>
     </section>
 
+    <section class="painel oculto" id="painel-transferencia" aria-labelledby="transferencia-titulo">
+      <h2 id="transferencia-titulo" data-i18n="transferencia">Transferência</h2>
+      <p class="aviso" id="aviso-transferencia"></p>
+      <div class="progresso-caixa" role="progressbar" aria-label="Progresso da transferência" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progresso-caixa">
+        <div class="progresso-barra" id="progresso-barra"></div>
+      </div>
+      <div class="numeros">
+        <span id="numero-progresso">0%</span>
+        <span id="numero-bytes"></span>
+        <span id="numero-velocidade"></span>
+        <span id="numero-tempo"></span>
+      </div>
+      <div class="botoes">
+        <button class="botao botao-secundario oculto" id="botao-pausar" type="button" data-i18n="pausar">Pausar</button>
+        <button class="botao oculto" id="botao-continuar" type="button" data-i18n="continuar">Continuar</button>
+        <button class="botao botao-perigo oculto" id="botao-cancelar-transferencia" type="button" data-i18n="cancelar">Cancelar</button>
+      </div>
+      <ul class="lista-arquivos" id="lista-recebidos"></ul>
+    </section>
 
 
     <section class="combinado" aria-labelledby="combinado-titulo">
