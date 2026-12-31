@@ -1017,6 +1017,82 @@ if (typeof document !== "undefined") {
     mostrar($("botao-parar-camera"), false);
   }
 
+  async function testarNesteAparelho() {
+    if (typeof Peer === "undefined") {
+      aviso("aviso-teste", t("apresentacaoNaoCarregou"), "erro");
+      return;
+    }
+    $("botao-testar").disabled = true;
+    aviso("aviso-teste", t("testeCriando"));
+    const tamanho = 3 * 1024 * 1024;
+    const dados = new Uint8Array(tamanho);
+    for (let i = 0; i < tamanho; i++) dados[i] = (i * 31 + (i >> 8)) % 251;
+    const arquivoTeste = {
+      nome: "teste-arq-or-die.bin",
+      tamanho,
+      tipoArquivo: "application/octet-stream",
+      modificado: 0,
+      ler: async (inicio, fim) => dados.slice(inicio, fim)
+    };
+    const codigo = gerarCodigo();
+    const parEnvia = new Peer(identificadorDoCodigo(codigo), { debug: 0 });
+    const parRecebe = new Peer({ debug: 0 });
+    try {
+      const recebido = await new Promise((resolve, reject) => {
+        const limite = setTimeout(() => reject(Object.assign(new Error("O teste demorou demais."), { chave: "testeDemorou" })), 60000);
+        parEnvia.on("connection", (conn) => {
+          conn.on("open", async () => {
+            try {
+              await enviarArquivos(conn, [arquivoTeste], {});
+            } catch (erro) {
+              clearTimeout(limite);
+              reject(erro);
+            }
+          });
+        });
+        parRecebe.on("open", () => {
+          const conn = parRecebe.connect(identificadorDoCodigo(codigo), { reliable: true });
+          conn.on("open", () => {
+            const escritor = new EscritorMemoria();
+            criarRecebedor(conn, {
+              aoManifesto: async () => ({
+                aceitar: true,
+                escritores: [escritor],
+                resumos: [new ResumoSha256()],
+                retomada: [0]
+              }),
+              aoArquivoPronto: async ({ resultado, sha256 }) => {
+                clearTimeout(limite);
+                resolve({ resultado, sha256 });
+              },
+              aoErro: (erro) => {
+                clearTimeout(limite);
+                reject(erro);
+              }
+            });
+          });
+        });
+        parEnvia.on("error", reject);
+        parRecebe.on("error", reject);
+      });
+      const esperado = await resumirFonte(arquivoTeste);
+      const igual = recebido.resultado.length === tamanho && recebido.sha256 === esperado;
+      aviso(
+        "aviso-teste",
+        igual
+          ? t("testePassou", { tamanho: formatarTamanho(tamanho) })
+          : t("testeFalhouIntegridade"),
+        igual ? "sucesso" : "erro"
+      );
+    } catch (erro) {
+      aviso("aviso-teste", t("testeNaoCompletou", { erro: traduzirErro(erro) }), "erro");
+    } finally {
+      try { parEnvia.destroy(); } catch { /* já encerrado */ }
+      try { parRecebe.destroy(); } catch { /* já encerrado */ }
+      $("botao-testar").disabled = false;
+    }
+  }
+
   function ligarTela() {
     $("idioma-pt").addEventListener("click", () => window.ArqIdioma && window.ArqIdioma.definir("pt"));
     $("idioma-en").addEventListener("click", () => window.ArqIdioma && window.ArqIdioma.definir("en"));
@@ -1091,6 +1167,7 @@ if (typeof document !== "undefined") {
       aviso("aviso-transferencia", t("canceladoNesteAparelho"), "erro");
       fecharBotoesTransferencia();
     });
+    $("botao-testar").addEventListener("click", testarNesteAparelho);
 
     const codigoDoQr = codigoDoEndereco(window.location.href);
     if (codigoDoQr) {
