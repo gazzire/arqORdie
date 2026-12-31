@@ -387,3 +387,140 @@ if (typeof document !== "undefined") {
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", ligarTelaEnviar);
   else ligarTelaEnviar();
 }
+
+/* Tela de receber: digitar código ou ler QR, conferir nome e tamanho, aceitar ou recusar. */
+if (typeof document !== "undefined") {
+  const $ = (id) => document.getElementById(id);
+  const t = (chave, valores) => window.ArqIdioma ? window.ArqIdioma.t(chave, valores) : chave;
+  const estadoReceber = { peer: null, conn: null, cameraFluxo: null, cameraAtiva: false };
+
+  function mostrar(elemento, sim) { elemento.classList.toggle("oculto", !sim); }
+  function aviso(id, texto, classe) {
+    const elemento = $(id);
+    elemento.textContent = texto;
+    elemento.className = "aviso" + (classe ? " " + classe : "");
+  }
+  function listarArquivos(idLista, arquivos) {
+    const lista = $(idLista);
+    lista.innerHTML = "";
+    for (const arquivo of arquivos) {
+      const item = document.createElement("li");
+      const nome = document.createElement("span");
+      nome.textContent = arquivo.nome;
+      const tamanho = document.createElement("span");
+      tamanho.className = "tamanho";
+      tamanho.textContent = formatarTamanho(arquivo.tamanho);
+      item.append(nome, tamanho);
+      lista.appendChild(item);
+    }
+  }
+  function pararCamera() {
+    estadoReceber.cameraAtiva = false;
+    if (estadoReceber.cameraFluxo) {
+      for (const trilha of estadoReceber.cameraFluxo.getTracks()) trilha.stop();
+      estadoReceber.cameraFluxo = null;
+    }
+    mostrar($("camera"), false);
+    mostrar($("botao-parar-camera"), false);
+  }
+  async function lerQrPelaCamera() {
+    if (!("BarcodeDetector" in window) || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      aviso("aviso-receber", t("cameraNaoLeQr"), "erro");
+      return;
+    }
+    try {
+      const detector = new BarcodeDetector({ formats: ["qr_code"] });
+      const fluxo = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+      estadoReceber.cameraFluxo = fluxo;
+      estadoReceber.cameraAtiva = true;
+      const video = $("camera");
+      video.srcObject = fluxo;
+      mostrar(video, true);
+      mostrar($("botao-parar-camera"), true);
+      await video.play();
+      aviso("aviso-receber", t("aponteCamera"));
+      while (estadoReceber.cameraAtiva) {
+        const achados = await detector.detect(video);
+        for (const achado of achados) {
+          const codigo = codigoDoTextoLido(achado.rawValue || "");
+          if (codigo) {
+            pararCamera();
+            $("entrada-codigo").value = formatarCodigo(codigo);
+            conectarRecebimento();
+            return;
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    } catch {
+      pararCamera();
+      aviso("aviso-receber", t("cameraNaoAbriu"), "erro");
+    }
+  }
+  function conectarRecebimento() {
+    const codigo = normalizarCodigo($("entrada-codigo").value);
+    if (!codigoValido(codigo)) {
+      aviso("aviso-receber", t("codigoIncompleto"), "erro");
+      return;
+    }
+    if (typeof Peer === "undefined") {
+      aviso("aviso-receber", t("apresentacaoNaoCarregou"), "erro");
+      return;
+    }
+    try { if (estadoReceber.peer) estadoReceber.peer.destroy(); } catch { /* já encerrado */ }
+    aviso("aviso-receber", t("procurandoRemetente"));
+    const peer = new Peer({ debug: 0 });
+    estadoReceber.peer = peer;
+    peer.on("open", () => {
+      const conn = peer.connect(identificadorDoCodigo(codigo), { reliable: true });
+      estadoReceber.conn = conn;
+      conn.on("open", () => aviso("aviso-receber", t("conectadoAguardandoLista")));
+      conn.on("data", async (dados) => {
+        if (!dados || dados.tipo !== "manifesto") return;
+        listarArquivos("lista-receber", dados.arquivos);
+        aviso("aviso-receber", t("confiraAntesAceitar"));
+        mostrar($("botoes-aceite"), true);
+        const aceitou = await new Promise((resolve) => {
+          $("botao-aceitar").onclick = () => resolve(true);
+          $("botao-recusar").onclick = () => resolve(false);
+        });
+        mostrar($("botoes-aceite"), false);
+        if (!aceitou) {
+          conn.send({ tipo: "recusa" });
+          aviso("aviso-receber", t("recusado"), "erro");
+          return;
+        }
+        conn.send({ tipo: "aceite", retomada: dados.arquivos.map(() => 0) });
+        aviso("aviso-receber", t("aceiteEnviadoProximoPedaco"), "sucesso");
+      });
+      conn.on("error", () => aviso("aviso-receber", t("naoConectou"), "erro"));
+    });
+    peer.on("error", (erro) => {
+      if (erro && erro.type === "peer-unavailable") aviso("aviso-receber", t("ninguemAguardando"), "erro");
+      else aviso("aviso-receber", t("apresentacaoFalhou"), "erro");
+    });
+  }
+
+  function ligarTelaReceber() {
+    $("botao-receber").addEventListener("click", () => {
+      mostrar($("painel-receber"), true);
+      const painelEnviar = $("painel-enviar");
+      if (painelEnviar) mostrar(painelEnviar, false);
+      $("painel-receber").scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    $("botao-conectar").addEventListener("click", conectarRecebimento);
+    $("entrada-codigo").addEventListener("keydown", (evento) => {
+      if (evento.key === "Enter") conectarRecebimento();
+    });
+    $("botao-ler-qr").addEventListener("click", lerQrPelaCamera);
+    $("botao-parar-camera").addEventListener("click", pararCamera);
+    const codigoDoQr = codigoDoEndereco(window.location.href);
+    if (codigoDoQr) {
+      $("entrada-codigo").value = formatarCodigo(codigoDoQr);
+      mostrar($("painel-receber"), true);
+      aviso("aviso-receber", t("codigoLidoQr"));
+    }
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", ligarTelaReceber);
+  else ligarTelaReceber();
+}
