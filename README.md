@@ -3,8 +3,7 @@
 <p align="center"><a href="#arq-or-die-em-português">Português</a></p>
 
 <p align="center">
-  <a href="https://gazzire.github.io/arqORdie/"><img src="https://img.shields.io/badge/%E2%96%B6%20OPEN%20ARQ%20OR%20DIE-07875a?style=for-the-badge" alt="Open Arq OR die" height="48"></a>
-  <a href="https://gazzire.github.io/arqORdie/"><img src="https://img.shields.io/badge/%E2%96%B6%20ABRIR%20O%20ARQ%20OR%20DIE-10222e?style=for-the-badge" alt="Abrir o Arq OR die" height="48"></a>
+  <a href="https://gazzire.github.io/arqORdie/"><img src="https://img.shields.io/badge/%E2%96%B6%20OPEN%20ARQ%20OR%20DIE-07875a?style=for-the-badge" alt="Open Arq OR die" height="64"></a>
 </p>
 
 <p align="center"><strong>No sign-up, no password. &nbsp;|&nbsp; Sem cadastro, sem senha.</strong></p>
