@@ -33,6 +33,23 @@
       </button>
     </section>
 
+    <section class="painel oculto" id="painel-enviar" aria-labelledby="enviar-titulo">
+      <h2 id="enviar-titulo" data-i18n="enviarTitulo">Enviar arquivo</h2>
+      <label class="rotulo" for="entrada-arquivos" data-i18n="escolherArquivos">Escolha um ou vários arquivos</label>
+      <input id="entrada-arquivos" type="file" multiple>
+      <ul class="lista-arquivos" id="lista-enviar"></ul>
+      <p class="aviso" id="aviso-enviar" data-i18n="avisoEnviarInicial">O arquivo fica neste aparelho até quem recebe aceitar.</p>
+      <div id="caixa-codigo" class="oculto">
+        <p class="aviso" data-i18n="passeCodigo">Passe este código só para quem vai receber, ou mostre o QR:</p>
+        <p class="codigo-grande" id="codigo-enviar"></p>
+        <div class="qr" id="qr-enviar" aria-label="QR com o endereço e o código de recebimento"></div>
+      </div>
+      <div class="botoes">
+        <button class="botao" id="botao-gerar-codigo" type="button" disabled data-i18n="gerarCodigo">Gerar código e aguardar</button>
+        <button class="botao botao-secundario oculto" id="botao-copiar-codigo" type="button" data-i18n="copiarCodigo">Copiar código</button>
+        <button class="botao botao-perigo oculto" id="botao-cancelar-envio" type="button" data-i18n="cancelarEnvio">Cancelar envio</button>
+      </div>
+    </section>
 
 
 
@@ -64,6 +81,9 @@
     <p data-i18n="rodape">Arq OR die, feito por André Luiz Gazire Maia, GAZIRE.inc</p>
   </footer>
 
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.5/peerjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
   <script src="idioma.js"></script>
+  <script src="aplicativo.js"></script>
 </body>
 </html>
