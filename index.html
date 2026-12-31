@@ -51,6 +51,23 @@
       </div>
     </section>
 
+    <section class="painel oculto" id="painel-receber" aria-labelledby="receber-titulo">
+      <h2 id="receber-titulo" data-i18n="receberTitulo">Receber arquivo</h2>
+      <label class="rotulo" for="entrada-codigo" data-i18n="digiteCodigo">Digite o código de quem vai enviar</label>
+      <input id="entrada-codigo" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XX">
+      <div class="botoes">
+        <button class="botao" id="botao-conectar" type="button" data-i18n="conectar">Conectar</button>
+        <button class="botao botao-secundario" id="botao-ler-qr" type="button" data-i18n="lerQr">Ler QR pela câmera</button>
+        <button class="botao botao-perigo oculto" id="botao-parar-camera" type="button" data-i18n="pararCamera">Parar câmera</button>
+      </div>
+      <video class="camera oculto" id="camera" playsinline muted></video>
+      <p class="aviso" id="aviso-receber" data-i18n="avisoReceberInicial">Confira nome e tamanho antes de aceitar. Nada é gravado antes do seu aceite.</p>
+      <ul class="lista-arquivos" id="lista-receber"></ul>
+      <div class="botoes oculto" id="botoes-aceite">
+        <button class="botao" id="botao-aceitar" type="button" data-i18n="aceitar">Aceitar e receber</button>
+        <button class="botao botao-perigo" id="botao-recusar" type="button" data-i18n="recusar">Recusar</button>
+      </div>
+    </section>
 
 
 
