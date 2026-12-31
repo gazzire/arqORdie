@@ -5,54 +5,65 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Arq OR die: arquivo grande, direto de aparelho para aparelho</title>
   <meta name="description" content="Arquivo grande, direto de aparelho para aparelho, sem nuvem no meio. Você escolhe o arquivo, passa o código, e ele atravessa direto para o outro aparelho.">
+  <link rel="stylesheet" href="estilo.css">
 </head>
 <body>
   <header class="topo">
     <p class="marca">Arq OR die</p>
-    <p class="estado">Em construção, pedaço 2 de 7</p>
+    <p class="estado" data-i18n="estado">Teste real entre dois aparelhos ainda pendente</p>
+    <div class="idiomas" role="group" aria-label="Idioma / Language">
+      <button type="button" id="idioma-pt" aria-pressed="true">PT</button>
+      <button type="button" id="idioma-en" aria-pressed="false">EN</button>
+    </div>
   </header>
 
   <main>
-    <h1>Arquivo grande, direto de aparelho para aparelho.</h1>
-    <p class="chamada">Sem subir para nuvem, sem picar em partes. Você escolhe o arquivo, passa o código, e ele atravessa direto para o outro aparelho.</p>
+    <h1 data-i18n="titulo">Arquivo grande, direto de aparelho para aparelho.</h1>
+    <p class="chamada" data-i18n="chamada">Sem subir para nuvem, sem picar em partes. Você escolhe o arquivo, passa o código, e ele atravessa direto para o outro aparelho. Sem cadastro, sem senha.</p>
 
     <section class="acoes" aria-label="Enviar ou receber arquivo">
       <button class="acao acao-enviar" id="botao-enviar" type="button">
-        <span class="acao-titulo">Enviar arquivo</span>
-        <span class="acao-texto">Vídeo pesado, pasta de fotos, o que for</span>
+        <span class="acao-titulo" data-i18n="enviarTitulo">Enviar arquivo</span>
+        <span class="acao-texto" data-i18n="enviarTexto">Vídeo pesado, pasta de fotos, o que for</span>
       </button>
 
       <button class="acao acao-receber" id="botao-receber" type="button">
-        <span class="acao-titulo">Receber arquivo</span>
-        <span class="acao-texto">Com o código de quem vai enviar</span>
+        <span class="acao-titulo" data-i18n="receberTitulo">Receber arquivo</span>
+        <span class="acao-texto" data-i18n="receberTexto">Com o código de quem vai enviar</span>
       </button>
     </section>
 
+
+
+
+
     <section class="combinado" aria-labelledby="combinado-titulo">
-      <h2 id="combinado-titulo">Antes de usar, o combinado honesto</h2>
+      <h2 id="combinado-titulo" data-i18n="combinadoTitulo">Antes de usar, o combinado honesto</h2>
       <ul>
         <li>
-          <strong>Sem limite artificial de tamanho.</strong>
-          O limite real é o espaço e a internet dos dois aparelhos. Arquivo de vários GB vai, só demora o que a conexão deixar.
+          <strong data-i18n="combinado1Titulo">Sem limite artificial de tamanho.</strong>
+          <span data-i18n="combinado1">O limite real é o espaço e a internet dos dois aparelhos. Arquivo de vários GB vai, só demora o que a conexão deixar.</span>
         </li>
         <li>
-          <strong>Os dois aparelhos online ao mesmo tempo.</strong>
-          Não há nuvem no meio: se quem envia fechar o aplicativo, a transferência para e retoma de onde parou quando voltar.
+          <strong data-i18n="combinado2Titulo">Os dois aparelhos online ao mesmo tempo.</strong>
+          <span data-i18n="combinado2">Não há nuvem no meio: se quem envia fechar o aplicativo, a transferência para e retoma de onde parou quando voltar.</span>
         </li>
         <li>
-          <strong>Criptografia de ponta a ponta.</strong>
-          O arquivo vai direto entre os aparelhos pela conexão WebRTC. O servidor só apresenta os dois pelo código e nunca vê o conteúdo.
+          <strong data-i18n="combinado3Titulo">Criptografia de ponta a ponta.</strong>
+          <span data-i18n="combinado3">O arquivo vai direto entre os aparelhos pela conexão WebRTC. O servidor só apresenta os dois pelo código e nunca vê o conteúdo.</span>
         </li>
         <li>
-          <strong>Código só para quem vai receber.</strong>
-          Quem tiver o código pode pedir o arquivo. Passe o código só para a pessoa certa, e confira nome e tamanho antes de aceitar.
+          <strong data-i18n="combinado4Titulo">Código só para quem vai receber.</strong>
+          <span data-i18n="combinado4">Quem tiver o código pode pedir o arquivo. Passe o código só para a pessoa certa, e confira nome e tamanho antes de aceitar.</span>
         </li>
       </ul>
     </section>
   </main>
 
   <footer>
-    <p>Arq OR die, feito por André Luiz Gazire Maia, GAZIRE.inc</p>
+    <p data-i18n="rodape">Arq OR die, feito por André Luiz Gazire Maia, GAZIRE.inc</p>
   </footer>
+
+  <script src="idioma.js"></script>
 </body>
 </html>
