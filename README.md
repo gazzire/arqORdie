@@ -1,4 +1,4 @@
-![arqORdie](capa-arqordie-forte.gif)
+![arqORdie](capa-arqordie-grande.gif)
 
 # Arq OR die
 
